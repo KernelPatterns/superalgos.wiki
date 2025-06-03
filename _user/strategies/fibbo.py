@@ -19,11 +19,13 @@ from freqtrade.persistence import Trade
 
 # --------------------------------
 # Add your lib to import here
+import json
 import random
 import logging
 from itertools import product, chain
 from datetime import datetime
 from functools import reduce
+from pathlib import Path
 import talib.abstract as ta
 import pandas_ta as pd_ta
 import freqtrade.vendor.qtpylib.indicators as qtpylib
@@ -50,7 +52,43 @@ def indicator_permutations(profiles, max_indicators=1, include_none=False):
 
 
 class fibbo(IStrategy):
+    # Class variable to hold parameters
+    _param_config = None
+    
+    def __init__(self, config: dict) -> None:
+        # Initialize parent class first
+        super().__init__(config)
+    
+        # Load parameters (if using lazy-loading)
+        if hasattr(self, 'load_params'):
+            self.load_params()
+    
+        # Update ROI dynamically (if needed)
+        if hasattr(self, 'update_roi'):
+            self.update_roi()
+    
+        # Apply max_open_trades optimization
+        if hasattr(self, 'max_open_trades') and self.max_open_trades.value != -1:
+            self.config['max_open_trades'] = self.max_open_trades_param.value
 
+    @classmethod
+    def load_params(cls):
+        """Lazy-load parameters when first needed"""
+        if cls._param_config is None:
+            param_file = Path(__file__).parent/'hyperopt_params.json'
+            try:
+                with open(param_file) as f:
+                    cls._param_config = json.load(f)
+            except FileNotFoundError:
+                logger.warning(f"Params file not found: {param_file}")
+                cls._param_config = {}
+            except json.JSONDecodeError:
+                logger.error(f"Invalid JSON in params file: {param_file}")
+                cls._param_config = {}
+            except Exception as e:
+                logger.error(f"Error loading params: {str(e)}")
+                cls._param_config = {}
+    
     # Strategy interface version - allow new iterations of the strategy interface.
     # Check the documentation or the Sample strategy to get the latest version.
     INTERFACE_VERSION = 3
@@ -78,14 +116,30 @@ class fibbo(IStrategy):
     exit_profit_only = False
     ignore_roi_if_entry_signal = False
 
-    # Minimal ROI designed for the strategy.
-    # This attribute will be overridden if the config file contains "minimal_roi".
+    # Hyperoptable ROI parameters - keep these as class variables
+    roi_t1 = IntParameter(50, 600, default=115, space='roi', optimize=True)
+    roi_t2 = IntParameter(30, 300, default=280, space='roi', optimize=True)
+    roi_t3 = IntParameter(10, 200, default=507, space='roi', optimize=True)
+    roi_p1 = DecimalParameter(0.01, 0.20, default=0.298, decimals=3, space='roi', optimize=True)
+    roi_p2 = DecimalParameter(0.01, 0.10, default=0.144, decimals=3, space='roi', optimize=True)
+    roi_p3 = DecimalParameter(0.01, 0.05, default=0.055, decimals=3, space='roi', optimize=True)
+
+    # Keep minimal_roi as a regular dictionary but make it dynamic
     minimal_roi = {
         "0": 0.298,
         "115": 0.144,
         "280": 0.055,
         "507": 0
     }
+
+    def update_roi(self):
+        """Update ROI based on current parameter values"""
+        self.minimal_roi = {
+            "0": float(self.roi_p1.value),
+            str(int(self.roi_t1.value)): float(self.roi_p2.value),
+            str(int(self.roi_t2.value)): float(self.roi_p3.value),
+            str(int(self.roi_t3.value)): 0
+        }
 
     # Hyperoptable parameters
     macd_profiles = {
@@ -108,9 +162,9 @@ class fibbo(IStrategy):
 
     # Trailing stop
     trailing_stop = True
-    trailing_stop_positive = 0.236
-    trailing_stop_positive_offset = 0.786
-    trailing_only_offset_is_reached = True
+    trailing_stop_positive = DecimalParameter(0.01, 0.50, default=0.236, decimals=3, space='trailing', optimize=True)
+    trailing_stop_positive_offset = DecimalParameter(0.50, 1.00, default=0.786, decimals=3, space='trailing', optimize=True)
+    trailing_only_offset_is_reached = BooleanParameter(default=True, space='trailing', optimize=True)
 
     # Optional order time in force.
     order_time_in_force = {"entry": "GTC", "exit": "GTC"}
@@ -148,7 +202,8 @@ class fibbo(IStrategy):
     use_low_profit              = BooleanParameter(default=False, space="protection", optimize=True)
     use_max_drawdown_protection = BooleanParameter(default=False, space="protection", optimize=True)
     use_stop_protection         = BooleanParameter(default=True, space="protection", optimize=True)
-    atr_stoploss_multiplier     = IntParameter(1, 3, default=1.5, space='stoploss', optimize=True)
+    atr_stoploss_multiplier     = DecimalParameter(1, 3, default=1.5, space='stoploss', optimize=True)
+    max_open_trades_param       = IntParameter(1, 10, default=2, space='trade', optimize=True)
 
 
     @property
